@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Private site</title><link rel="icon" href="data:,">
+<style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#121418;color:#e7e3d9;font:16px/1.5 system-ui,sans-serif}
+form{background:#1a1d23;border:1px solid #2b3038;border-radius:12px;padding:24px;width:min(340px,calc(100vw - 32px));box-sizing:border-box}
+h1{font-size:18px;margin:0 0 16px}label{display:block;font-size:14px;color:#b5b1a7}
+input[type=password]{width:100%;box-sizing:border-box;margin:6px 0 14px;padding:10px 12px;font-size:16px;color:inherit;background:#20242b;border:1px solid #3a404a;border-radius:8px}
+label.r{display:flex;gap:8px;align-items:center;margin-bottom:16px}
+button{width:100%;padding:10px;font:600 16px system-ui,sans-serif;color:#0d1520;background:#6fb1ff;border:0;border-radius:8px;cursor:pointer}button:disabled{opacity:.6}
+input:focus-visible,button:focus-visible{outline:2px solid #6fb1ff;outline-offset:2px}
+p{margin:12px 0 0;min-height:24px;font-size:14px;color:#ff9a92}
+</style></head><body>
+<form id="f" hidden><h1>Private site</h1>
+<label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" required>
+<label class="r"><input id="rem" type="checkbox" checked> Stay signed in on this device</label>
+<button id="go">Open</button><p id="msg" role="alert"></p></form>
+<script>
+(()=>{
+const SALT='EkFcZnOtDzAXhywscfgUww==', ITER=1000000, enc=new TextEncoder(), C=crypto.subtle, realFetch=window.fetch.bind(window), $=i=>document.getElementById(i);
+let K=null;
+// the keys are kept as non-exportable browser keys, never the password
+const idb=()=>new Promise((ok,no)=>{const r=indexedDB.open('rppvpA-login',1);r.onupgradeneeded=()=>r.result.createObjectStore('k');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+async function store(mode,fn){const d=await idb();try{return await new Promise((ok,no)=>{const r=fn(d.transaction('k',mode).objectStore('k'));r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}finally{d.close()}}
+async function derive(pw){
+  const base=await C.importKey('raw',enc.encode(pw.trim()),'PBKDF2',false,['deriveBits']);
+  const b=await C.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:Uint8Array.from(atob(SALT),c=>c.charCodeAt(0)),iterations:ITER},base,512);
+  return {salt:SALT,aes:await C.importKey('raw',b.slice(0,32),'AES-GCM',false,['decrypt']),
+          mac:await C.importKey('raw',b.slice(32),{name:'HMAC',hash:'SHA-256'},false,['sign'])}; }
+async function read(rel,query,opt){
+  const h=new Uint8Array(await C.sign('HMAC',K.mac,enc.encode(rel)));
+  const name=[...h].map(x=>x.toString(16).padStart(2,'0')).join('').slice(0,40);
+  const r=await realFetch('d/'+name+'.bin'+(query||''),opt||{});
+  if(!r.ok) return r;
+  const b=new Uint8Array(await r.arrayBuffer());
+  return new Response(await C.decrypt({name:'AES-GCM',iv:b.slice(4,16),additionalData:enc.encode(rel)},K.aes,b.slice(16))); }
+async function open(){
+  const r=await read('index.html','?t='+Date.now(),{cache:'no-store'});
+  if(!r.ok) return r.status;
+  const html=await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).text();
+  window.fetch=(u,o)=>{ const m=typeof u==='string'&&u.match(/^(data\/[^?]*)(\?.*)?$/); return m?read(m[1],m[2],o):realFetch(u,o); };
+  document.open(); document.write(html); document.close(); return 0; }
+const show=t=>{ $('f').hidden=false; $('msg').textContent=t||''; $('pw').focus(); };
+$('f').addEventListener('submit',async e=>{ e.preventDefault(); $('go').disabled=true; $('msg').textContent=''; $('go').textContent='Opening…';
+  let bad='';
+  try{ K=await derive($('pw').value);
+    if($('rem').checked) await store('readwrite',s=>s.put(K,'k')).catch(()=>{}); 
+    const st=await open(); if(!st) return; bad='wrong'; }
+  catch(x){ bad=x instanceof TypeError?'net':'wrong'; }
+  await store('readwrite',s=>s.delete('k')).catch(()=>{});
+  $('go').disabled=false; $('go').textContent='Open'; show(bad==='net'?'Could not load the site. Check your connection and try again.':'That password did not work.'); });
+(async()=>{ let k=null; try{ k=await store('readonly',s=>s.get('k')); }catch(e){}
+  if(k&&k.salt===SALT){ K=k; try{ if(!await open()) return; }catch(e){} show('Could not open the site. Try again or enter the password.'); return; }
+  show(k?'The password was changed. Enter the new one.':''); })();
+})();
+</script></body></html>
